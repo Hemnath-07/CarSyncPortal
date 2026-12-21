@@ -1,0 +1,225 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Authentication & RBAC Claim Helpers
+    // Expected custom claims (or mirrored user profile in /users/{uid}):
+    //   role: "owner" | "dealer" | "customer"
+    //   orgId: string
+    //   dealerId: string (for dealers & assigned customers)
+    //   customerId: string (for customers; defaults to request.auth.uid)
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function role() {
+      return request.auth.token.role != null
+        ? request.auth.token.role
+        : userDoc().role;
+    }
+
+    function orgId() {
+      return request.auth.token.orgId != null
+        ? request.auth.token.orgId
+        : userDoc().orgId;
+    }
+
+    function dealerId() {
+      return request.auth.token.dealerId != null
+        ? request.auth.token.dealerId
+        : userDoc().dealerId;
+    }
+
+    function customerId() {
+      return request.auth.token.customerId != null
+        ? request.auth.token.customerId
+        : (userDoc().customerId != null ? userDoc().customerId : request.auth.uid);
+    }
+
+    function isOwner() {
+      return isSignedIn() && role() == 'owner';
+    }
+
+    function isDealer() {
+      return isSignedIn() && role() == 'dealer' && dealerId() != null;
+    }
+
+    function isCustomer() {
+      return isSignedIn() && role() == 'customer';
+    }
+
+    function sameOrg(docOrgId) {
+      return isSignedIn() && orgId() != null && orgId() == docOrgId;
+    }
+
+    function validSeverity(value) {
+      return value in ['info', 'warning', 'critical'];
+    }
+
+    function validFaultStatus(value) {
+      return value in ['open', 'acknowledged', 'resolved'];
+    }
+
+    function validFaultSource(value) {
+      return value in ['obd', 'manual'];
+    }
+
+    function validTicketStatus(value) {
+      return value in ['open', 'acknowledged', 'in_progress', 'resolved'];
+    }
+
+    // ------------------------------------------------------------------
+    // User Profiles
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == uid ||
+        (isOwner() && sameOrg(resource.data.orgId))
+      );
+      allow create, update, delete: if false; // Managed via Admin SDK / Cloud Functions
+    }
+
+    // ------------------------------------------------------------------
+    // organizations/{orgId}
+    // ------------------------------------------------------------------
+    match /organizations/{docOrgId} {
+      allow read: if sameOrg(docOrgId);
+      allow update: if isOwner() && sameOrg(docOrgId);
+      allow create, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // dealers/{dealerId}
+    // Owners read/manage all dealers inside their org.
+    // Dealers may only read their own dealer record (no cross-dealer reads).
+    // Customers may read their assigned dealer record.
+    // ------------------------------------------------------------------
+    match /dealers/{docDealerId} {
+      allow read: if sameOrg(resource.data.orgId) && (
+        isOwner() ||
+        (isDealer() && dealerId() == docDealerId) ||
+        (isCustomer() && dealerId() == docDealerId)
+      );
+      allow create: if isOwner() && sameOrg(request.resource.data.orgId);
+      allow update: if isOwner() && sameOrg(resource.data.orgId) && sameOrg(request.resource.data.orgId);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // vehicles/{vin}
+    // Fields: orgId, dealerId, customerId, model, warrantyExpiry, lastHealthStatus
+    // ------------------------------------------------------------------
+    match /vehicles/{vin} {
+      allow read: if sameOrg(resource.data.orgId) && (
+        isOwner() ||
+        (isDealer() && dealerId() == resource.data.dealerId) ||
+        (isCustomer() && customerId() == resource.data.customerId)
+      );
+
+      allow create: if (isOwner() || (isDealer() && dealerId() == request.resource.data.dealerId))
+        && sameOrg(request.resource.data.orgId)
+        && request.resource.data.vin == vin;
+
+      allow update: if sameOrg(resource.data.orgId)
+        && request.resource.data.orgId == resource.data.orgId
+        && request.resource.data.dealerId == resource.data.dealerId
+        && request.resource.data.customerId == resource.data.customerId
+        && (
+          isOwner() ||
+          (isDealer() && dealerId() == resource.data.dealerId) ||
+          (isCustomer() && customerId() == resource.data.customerId
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['lastHealthStatus', 'lastDtcCode']))
+        );
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // faultEvents/{faultId}
+    // Fields: vin, orgId, dealerId, customerId, severity, dtcCode, source, status, createdAt
+    // ------------------------------------------------------------------
+    match /faultEvents/{faultId} {
+      allow read: if sameOrg(resource.data.orgId) && (
+        isOwner() ||
+        (isDealer() && dealerId() == resource.data.dealerId) ||
+        (isCustomer() && customerId() == resource.data.customerId)
+      );
+
+      allow create: if sameOrg(request.resource.data.orgId)
+        && validSeverity(request.resource.data.severity)
+        && validFaultSource(request.resource.data.source)
+        && validFaultStatus(request.resource.data.status)
+        && request.resource.data.status == 'open'
+        && (
+          isOwner() ||
+          (isDealer() && dealerId() == request.resource.data.dealerId) ||
+          (isCustomer() && customerId() == request.resource.data.customerId)
+        );
+
+      allow update: if sameOrg(resource.data.orgId)
+        && validFaultStatus(request.resource.data.status)
+        && request.resource.data.orgId == resource.data.orgId
+        && request.resource.data.dealerId == resource.data.dealerId
+        && request.resource.data.vin == resource.data.vin
+        && (
+          isOwner() ||
+          (isDealer() && dealerId() == resource.data.dealerId)
+        );
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // supportTickets/{ticketId}
+    // Fields: faultId, vin, orgId, customerId, dealerId, assignedTechId,
+    //         serviceSlot, escalationFlag, status, createdAt, updatedAt
+    // ------------------------------------------------------------------
+    match /supportTickets/{ticketId} {
+      allow read: if sameOrg(resource.data.orgId) && (
+        isOwner() ||
+        (isDealer() && dealerId() == resource.data.dealerId) ||
+        (isCustomer() && customerId() == resource.data.customerId)
+      );
+
+      allow create: if sameOrg(request.resource.data.orgId)
+        && validTicketStatus(request.resource.data.status)
+        && request.resource.data.status == 'open'
+        && (
+          isOwner() ||
+          (isDealer() && dealerId() == request.resource.data.dealerId) ||
+          (isCustomer() && customerId() == request.resource.data.customerId)
+        );
+
+      allow update: if sameOrg(resource.data.orgId)
+        && request.resource.data.orgId == resource.data.orgId
+        && request.resource.data.dealerId == resource.data.dealerId
+        && request.resource.data.customerId == resource.data.customerId
+        && request.resource.data.vin == resource.data.vin
+        && validTicketStatus(request.resource.data.status)
+        && (
+          isOwner() ||
+          (isDealer() && dealerId() == resource.data.dealerId) ||
+          (isCustomer() && customerId() == resource.data.customerId
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.escalationFlag == resource.data.escalationFlag
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['serviceSlot', 'messages', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "CarSyncPortal",
+  "short_name": "CarSync",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#2563EB",
+  "description": "Connected-car diagnostic and customer support portal connecting Company Owners, Dealers, and Customers.",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}
