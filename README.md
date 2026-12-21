@@ -44,6 +44,39 @@ flutter test
    ```
 4. Pass `DefaultFirebaseOptions.currentPlatform` to `Firebase.initializeApp(...)` in `lib/main.dart`, then toggle **Live Firebase** inside the portal settings gear icon.
 
+## Deploy to Netlify
+
+This repo includes [netlify.toml](netlify.toml), [scripts/netlify_build.sh](scripts/netlify_build.sh), and [web/_redirects](web/_redirects) so Netlify installs Flutter Web, builds `build/web`, and handles clean `go_router` URLs (`/login`, `/owner`, `/dealer`, `/customer`) without 404 errors on refresh.
+
+### Option 1: Git-Connected Auto-Deploy (Recommended)
+
+1. Push the latest changes to GitHub:
+   ```bash
+   git add .
+   git commit -m "Add Netlify deployment config"
+   git push origin main
+   ```
+2. In Netlify, choose **Add new site → Import an existing project** and select `Hemnath-07/CarSyncPortal`.
+3. Leave the build settings at the values auto-loaded from `netlify.toml`:
+   - **Build command:** `bash scripts/netlify_build.sh`
+   - **Publish directory:** `build/web`
+4. Click **Deploy site**.
+
+### Option 2: Manual Deploy (Netlify Drop / CLI)
+
+```bash
+flutter build web --release --base-href /
+```
+
+Then either drag-and-drop the `build/web` folder onto [app.netlify.com/drop](https://app.netlify.com/drop) or run:
+
+```bash
+npm install -g netlify-cli
+netlify deploy --prod --dir=build/web
+```
+
+> **Tip:** If your Netlify dashboard still shows an older manual build command or publish directory, clear it or match `bash scripts/netlify_build.sh` and `build/web` in **Site configuration → Build & deploy**.
+
 ## Deploy to Firebase Hosting
 
 Production deploy (`firebase.json` runs `flutter build web --release` via `predeploy`):
